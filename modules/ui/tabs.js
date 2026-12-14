@@ -623,7 +623,7 @@ export function showLogViewer() { renderLogPage(); }
 
 // ═══════════ 子页：图库（v1.21） ═══════════
 // 所有产出过的图（聊天配图 + 立绘）都记在这里，按【角色卡 × 聊天】归档。
-// 删这里只是删账本，png 文件仍在 /user/images/ 下（浏览器删不了服务器文件）。
+// 删除时会通过酒馆 /api/images/delete 同步删除 /user/images/ 下的本地图片文件。
 export function renderGalleryPage() {
   pushPage(function (body) { renderGalleryInto(body); }, '图库', { key: '图库' });
 }
@@ -637,7 +637,7 @@ function renderGalleryInto(body) {
   h += '<span style="flex:1;font-size:11px;color:' + CAT.sub + ';">' + total + ' 张 · ' + list.length + ' 场聊天</span>';
   h += '<button id="sl_gal_prune" style="' + btnSm() + 'font-size:10px;padding:6px 12px;">清理已删聊天</button>';
   h += '</div>';
-  h += '<div style="font-size:9.5px;color:' + CAT.mute + ';margin-top:4px;line-height:1.5;">按聊天归档：删掉聊天文件后点「清理已删聊天」，那场聊天的图账与消息图缓存会一起清掉（png 文件本身不删）</div>';
+  h += '<div style="font-size:9.5px;color:' + CAT.mute + ';margin-top:4px;line-height:1.5;">按聊天归档：点 ✕ / 清空 / 清理已删聊天，都会同步删除酒馆本地图片文件</div>';
   if (!total) {
     h += empty('还没有出过图，出图后会自动进这里', '🖼️');
   } else {
@@ -667,16 +667,22 @@ function renderGalleryInto(body) {
   body.off('click', '.sl_gal_img').on('click', '.sl_gal_img', function () {
     var u = jQuery(this).data('url'); if (u) window.open(u, '_blank');
   });
-  body.off('click', '.sl_gal_del').on('click', '.sl_gal_del', function () {
+  body.off('click', '.sl_gal_del').on('click', '.sl_gal_del', async function () {
     var b = jQuery(this);
-    if (galleryRemove(b.data('chat'), b.data('file'))) { saveSettings(); toast('success', '已从图库移除'); }
+    if (b.prop('disabled')) return;
+    b.prop('disabled', true);
+    var r = await galleryRemove(b.data('chat'), b.data('file'));
+    if (r && r.ok) toast('success', r.fileDeleted ? '已删除（含本地图片）' : '已从图库移除');
     renderGalleryInto(body);
   });
-  body.off('click', '.sl_gal_clear').on('click', '.sl_gal_clear', function () {
-    var ck = jQuery(this).data('chat');
-    if (!confirm('清空这场聊天的图库记录？（png 文件不会删）')) return;
-    var n = galleryClearChat(ck); saveSettings();
-    toast('success', '已清空 ' + n + ' 张记录'); renderGalleryInto(body);
+  body.off('click', '.sl_gal_clear').on('click', '.sl_gal_clear', async function () {
+    var b = jQuery(this);
+    var ck = b.data('chat');
+    if (!confirm('清空这场聊天的图库记录，并同步删除本地图片文件？')) return;
+    b.prop('disabled', true).text('删除中…');
+    var r = await galleryClearChat(ck);
+    toast('success', '已清空 ' + r.count + ' 张记录（本地删除 ' + r.fileDeleted + ' 个文件）');
+    renderGalleryInto(body);
   });
   body.off('click', '#sl_gal_prune').on('click', '#sl_gal_prune', async function () {
     var b = jQuery(this); b.prop('disabled', true).text('清理中…');
@@ -684,8 +690,7 @@ function renderGalleryInto(body) {
       var r = await galleryPrune();
       if (!r.ok) toast('warning', '拿不到聊天列表（酒馆接口不可用），本次没动');
       else if (!r.removedChats) toast('success', '没有已删除的聊天，图账是干净的');
-      else toast('success', '清掉 ' + r.removedChats + ' 场 / ' + r.removedImages + ' 张图 / ' + r.removedCaches + ' 条缓存');
-      saveSettings();
+      else toast('success', '清掉 ' + r.removedChats + ' 场 / ' + r.removedImages + ' 张图（本地删 ' + (r.removedFiles || 0) + '） / ' + r.removedCaches + ' 条缓存');
     } catch (e) { toast('error', '清理失败'); }
     b.prop('disabled', false).text('清理已删聊天');
     renderGalleryInto(body);

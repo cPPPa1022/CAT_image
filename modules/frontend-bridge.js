@@ -16,7 +16,7 @@
 import { slLog, slErr } from './log.js';
 import { settings } from './settings.js';
 import { runRosterPipeline } from './pipeline/roster-pipeline.js';
-import { extractImgBlocksFromEnhanced, buildImgCard } from './render.js';
+import { extractImgBlocksFromEnhanced, buildImgCard, handleImgAction } from './render.js';
 import { enqueueGen } from './queue.js';
 import { stripAiTags } from './text-utils.js';
 import { getChatId } from './pipeline/profile.js';
@@ -198,6 +198,11 @@ function bindFrameClicks(doc) {
                 var b = jQuery(el);
                 if (b.text() === '排队中…') return;
                 enqueueGen(b, b.data('prompt'));
+                return;
+            }
+            if (cls.indexOf('sl_img_act') >= 0) {
+                try { ev.preventDefault(); ev.stopPropagation(); } catch (eEv) {}
+                handleImgAction(el);
                 return;
             }
             el = el.parentNode;

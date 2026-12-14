@@ -5,6 +5,63 @@ import { settings, COLORS, escapeHtml, getActiveMode, isEnglishMode } from './se
 import { imgCacheGet, imgCacheGetById } from './cache.js';
 import { extractImagePrompt, cleanAnimePrompt, imgBlockHead } from './text-utils.js';
 import { resolveFacePrompt } from './pipeline/profile.js';
+import { galleryRemoveByUrl } from './gallery.js';
+
+// ── 图卡迷你操作栏（🔍 原图 / 📋 提示词 / 🗑️ 删图）──
+var IMG_ACTIONS = [
+    { act: 'open', label: '🔍 原图' },
+    { act: 'copy', label: '📋 提示词' },
+    { act: 'delete', label: '🗑️ 删图' }
+];
+
+function _imgActionStyle(act) {
+    return 'display:inline-block;padding:3px 8px;margin:0 4px 0 0;border-radius:7px;border:1px solid ' + COLORS.line + ';background:' + COLORS.card + ';color:' + (act === 'delete' ? COLORS.red : COLORS.sub) + ';font-size:10.5px;font-weight:600;cursor:pointer;user-select:none;vertical-align:middle;';
+}
+
+export function buildImgActionsHtml() {
+    var html = '<span class="sl_img_actions" style="display:inline-block;margin-top:4px;vertical-align:middle;">';
+    for (var i = 0; i < IMG_ACTIONS.length; i++) {
+        var a = IMG_ACTIONS[i];
+        html += '<span class="sl_img_act" data-act="' + a.act + '" style="' + _imgActionStyle(a.act) + '">' + a.label + '</span>';
+    }
+    html += '</span>';
+    return html;
+}
+
+// 用目标文档（ownerDocument）创建操作栏 DOM，兼容酒馆助手 iframe 跨文档插入
+export function makeImgActions(doc) {
+    var d = doc || document;
+    var wrap = d.createElement('span');
+    wrap.className = 'sl_img_actions';
+    wrap.setAttribute('style', 'display:inline-block;margin-top:4px;vertical-align:middle;');
+    for (var i = 0; i < IMG_ACTIONS.length; i++) {
+        var a = IMG_ACTIONS[i];
+        var el = d.createElement('span');
+        el.className = 'sl_img_act';
+        el.setAttribute('data-act', a.act);
+        el.setAttribute('style', _imgActionStyle(a.act));
+        el.textContent = a.label;
+        wrap.appendChild(el);
+    }
+    return wrap;
+}
+
+// 给图卡补上迷你操作栏（幂等；插在 .sl_img_btn 后面，保持原按钮不动）
+export function ensureImgActions(cardEl) {
+    try {
+        var card = cardEl && cardEl.jquery ? cardEl[0] : cardEl;
+        if (!card || !card.querySelector) return null;
+        var old = card.querySelector('.sl_img_actions');
+        if (old) return old;
+        var btn = card.querySelector('.sl_img_btn');
+        if (!btn) return null;
+        var doc = btn.ownerDocument || document;
+        var actions = makeImgActions(doc);
+        if (btn.parentNode) btn.parentNode.insertBefore(actions, btn.nextSibling);
+        else card.appendChild(actions);
+        return actions;
+    } catch (e) { return null; }
+}
 
 // ── 构造 img 卡片 HTML ──
 export function buildImgCard(scene, fullPrompt, cachedImage, blockId) {
@@ -20,6 +77,7 @@ export function buildImgCard(scene, fullPrompt, cachedImage, blockId) {
         '<div style="font-size:11px;color:' + COLORS.sub + ';margin-bottom:4px;">🖼️ ' + escapeHtml(titleText) + '</div>' +
         (cachedImage ? '<img src="' + escapeHtml(cachedImage) + '" style="max-width:' + (settings.imgBlockWidth || '55%') + ';border-radius:12px;margin-top:6px;display:block;">' : '') +
         '<span class="sl_img_btn" data-prompt="' + escapeHtml(fullPrompt) + '"' + (blockId ? ' data-slid="' + escapeHtml(blockId) + '"' : '') + ' style="display:inline-block;padding:5px 14px;margin-top:4px;background:' + (cachedImage ? COLORS.card : COLORS.blue) + ';color:' + (cachedImage ? COLORS.text : '#fff') + ';border-radius:8px;cursor:pointer;font-size:11px;font-weight:600;">' + (cachedImage ? '\u21bb \u91cd\u65b0\u751f\u6210' : '\u2726 \u751f\u6210\u56fe\u7247') + '</span>' +
+        (cachedImage ? buildImgActionsHtml() : '') +
         (settings.showGenPrompt && fullPrompt !== scene ? '<div style="font-size:10px;color:#aeaeb2;font-family:Consolas,monospace;line-height:1.4;margin-top:6px;padding-top:4px;border-top:1px dotted ' + COLORS.line + ';word-break:break-all;">🐱 ' + escapeHtml(fullPrompt) + '</div>' : '') +
         '</div>';
 }
@@ -39,6 +97,10 @@ export function bindImageButtonsIn(doc) {
         if (btn.text() === '排队中…') return;
         enqueueGen(btn, prompt);
     });
+    jQuery(doc).on('click', '.sl_img_act', function(ev) {
+        try { ev.preventDefault(); ev.stopPropagation(); } catch (e) {}
+        handleImgAction(this);
+    });
 }
 var _imgBtnBound = false;
 function bindImageButtonsGlobal() {
@@ -51,6 +113,154 @@ bindImageButtonsGlobal();
 var _enqueueGen = null;
 export function setEnqueueGen(fn) { _enqueueGen = fn; }
 function enqueueGen(btn, prompt) { if (_enqueueGen) _enqueueGen(btn, prompt); else { slErr('enqueueGen 未初始化'); } }
+
+// ── 图卡迷你操作：点击处理（顶层委托与 iframe 原生委托共用）──
+function _findImgCard(el) {
+    while (el && el.nodeType === 1) {
+        if (el.classList && el.classList.contains('sl_img_block')) return el;
+        el = el.parentNode;
+    }
+    return null;
+}
+
+function _imgToast(type, msg) {
+    try {
+        if (typeof toastr !== 'undefined' && toastr && typeof toastr[type] === 'function') toastr[type](msg);
+    } catch (e) {}
+}
+
+function _flashActText(el, text, color) {
+    try {
+        if (!el) return;
+        if (el._slFlashTimer) clearTimeout(el._slFlashTimer);
+        if (el._slOrigText == null) el._slOrigText = el.textContent || '';
+        if (el._slOrigColor == null) el._slOrigColor = el.style.color || '';
+        el.textContent = text;
+        if (color) el.style.color = color;
+        el._slFlashTimer = setTimeout(function() {
+            try {
+                el.textContent = el._slOrigText;
+                el.style.color = el._slOrigColor;
+            } catch (e) {}
+        }, 1200);
+    } catch (e) {}
+}
+
+function _execCopyText(text, doc) {
+    try {
+        var d = doc || document;
+        var host = d.body || d.documentElement;
+        if (!host) return false;
+        var ta = d.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0;';
+        host.appendChild(ta);
+        try { ta.focus(); ta.select(); } catch (e1) {}
+        try { if (ta.setSelectionRange) ta.setSelectionRange(0, text.length); } catch (e2) {}
+        var ok = false;
+        try { ok = typeof d.execCommand === 'function' ? d.execCommand('copy') : false; } catch (e3) { ok = false; }
+        if (ta.parentNode) ta.parentNode.removeChild(ta);
+        return !!ok;
+    } catch (e) { return false; }
+}
+
+function _copyText(text, doc) {
+    var nav = null;
+    try {
+        var w = (doc && doc.defaultView) || (typeof window !== 'undefined' ? window : null);
+        nav = (w && w.navigator) || (typeof navigator !== 'undefined' ? navigator : null);
+    } catch (e) {}
+    if (nav && nav.clipboard && typeof nav.clipboard.writeText === 'function') {
+        try {
+            var p = nav.clipboard.writeText(text);
+            if (p && typeof p.then === 'function') {
+                return p.then(function() { return true; }, function() { return _execCopyText(text, doc); });
+            }
+            return Promise.resolve(true);
+        } catch (e2) {
+            return Promise.resolve(_execCopyText(text, doc));
+        }
+    }
+    return Promise.resolve(_execCopyText(text, doc));
+}
+
+export function handleImgAction(actEl) {
+    try {
+        var el = (actEl && actEl.jquery) ? actEl[0] : actEl;
+        if (!el || el.nodeType !== 1) return;
+        var act = el.getAttribute('data-act') || '';
+        var card = _findImgCard(el);
+        if (!card) return;
+        var doc = el.ownerDocument || document;
+        var win = doc.defaultView || (typeof window !== 'undefined' ? window : null);
+        if (act === 'open') {
+            var img = card.querySelector('img');
+            var url = img ? (img.getAttribute('src') || img.src || '') : '';
+            if (!url) { _flashActText(el, '无图片', COLORS.red); return; }
+            try {
+                if (win && typeof win.open === 'function') win.open(url, '_blank', 'noopener');
+                else window.open(url, '_blank');
+            } catch (eOpen) {
+                try { window.open(url, '_blank'); } catch (eOpen2) {}
+            }
+            return;
+        }
+        if (act === 'copy') {
+            var btn = card.querySelector('.sl_img_btn');
+            var prompt = btn ? (btn.getAttribute('data-prompt') || '') : '';
+            if (!prompt) { _flashActText(el, '无提示词', COLORS.red); return; }
+            _copyText(prompt, doc).then(function(ok) {
+                _flashActText(el, ok ? '✓ 已复制' : '✗ 复制失败', ok ? COLORS.green : COLORS.red);
+                if (ok) _imgToast('success', '提示词已复制');
+            });
+            return;
+        }
+        if (act === 'delete') {
+            if (el.__slDeleting) return;
+            var imgDel = card.querySelector('img');
+            var urlDel = imgDel ? (imgDel.getAttribute('src') || imgDel.src || '') : '';
+            var okConfirm = false;
+            try {
+                var ask = '确认删除这张图片？将同步删除本地图片文件和图库记录。';
+                if (win && typeof win.confirm === 'function') okConfirm = win.confirm(ask);
+                else if (typeof confirm === 'function') okConfirm = confirm(ask);
+            } catch (eConfirm) { okConfirm = false; }
+            if (!okConfirm) return;
+            el.__slDeleting = true;
+            var origText = el.textContent || '🗑️ 删图';
+            el.textContent = '删除中…';
+            galleryRemoveByUrl(urlDel).then(function(res) {
+                el.__slDeleting = false;
+                if (res && res.ok) {
+                    var imgs = card.querySelectorAll('img');
+                    for (var i = 0; i < imgs.length; i++) if (imgs[i].parentNode) imgs[i].parentNode.removeChild(imgs[i]);
+                    var bars = card.querySelectorAll('.sl_img_actions');
+                    for (var j = 0; j < bars.length; j++) if (bars[j].parentNode) bars[j].parentNode.removeChild(bars[j]);
+                    var genBtn = card.querySelector('.sl_img_btn');
+                    if (genBtn) {
+                        genBtn.textContent = '\u2726 \u751f\u6210\u56fe\u7247';
+                        genBtn.style.background = COLORS.blue;
+                        genBtn.style.color = '#fff';
+                    }
+                    _imgToast('success', '图片已删除');
+                    try {
+                        var ctx = _getSTContext ? _getSTContext() : null;
+                        if (ctx && ctx.saveMetadataDebounced) ctx.saveMetadataDebounced();
+                    } catch (eMeta) {}
+                } else {
+                    el.textContent = origText;
+                    _imgToast('error', '删除失败');
+                }
+            }).catch(function() {
+                el.__slDeleting = false;
+                el.textContent = origText;
+                _imgToast('error', '删除失败');
+            });
+            return;
+        }
+    } catch (e) { slErr('图卡操作异常: ' + e.message); }
+}
 
 // ── 恢复图片块（编辑后） ──
 var _getChatId, _getSTContext, _restoringBlocks = false; // 从外部注入的函数
@@ -158,21 +368,25 @@ export function renderEnhancedLite(element, enhancedText, blockKey) {
         for (var ni = 0; ni < nodes.length && bi < blocks.length; ni++) {
             var node = nodes[ni];
             var val = node.nodeValue || '';
-            var idx = val.indexOf('[img:');
-            if (idx < 0) continue;
-            var close = val.indexOf(']', idx);
-            if (close < 0) continue;  // 跨节点未闭合 → 跳过，交给末尾兜底
-            var before = val.slice(0, idx);
-            var after = val.slice(close + 1);
             var frag = document.createDocumentFragment();
-            if (before) frag.appendChild(document.createTextNode(before));
-            var tmp = document.createElement('div');
-            tmp.innerHTML = blocks[bi].html;
-            while (tmp.firstChild) frag.appendChild(tmp.firstChild);
-            if (after) frag.appendChild(document.createTextNode(after));
+            var cursor = 0, replacedInNode = 0;
+            while (bi < blocks.length) {
+                var idx = val.indexOf('[img:', cursor);
+                if (idx < 0) break;
+                var close = val.indexOf(']', idx);
+                if (close < 0) break;  // 跨节点未闭合 → 保留剩余文本，交给末尾兜底
+                if (idx > cursor) frag.appendChild(document.createTextNode(val.slice(cursor, idx)));
+                var tmp = document.createElement('div');
+                tmp.innerHTML = blocks[bi].html;
+                while (tmp.firstChild) frag.appendChild(tmp.firstChild);
+                cursor = close + 1;
+                bi++;
+                replacedInNode++;
+                slLog('Lite渲染: 第' + bi + '个占位符已替换为图卡');
+            }
+            if (!replacedInNode) continue;
+            if (cursor < val.length) frag.appendChild(document.createTextNode(val.slice(cursor)));
             node.parentNode.replaceChild(frag, node);
-            bi++;
-            slLog('Lite渲染: 第' + bi + '个占位符已替换为图卡');
         }
     } catch (e) { slLog('Lite渲染节点替换异常: ' + e.message); }
     // 兜底：占位符找不到（节点被切分/包裹）→ 图卡追加消息末尾，不丢图
@@ -185,4 +399,3 @@ export function renderEnhancedLite(element, enhancedText, blockKey) {
         setTimeout(function() { element.find('.sl_img_btn').each(function() { var b = jQuery(this); if (b.text().indexOf('生成图片') >= 0) b.trigger('click'); }); }, 600);
     }
 }
-

@@ -6,6 +6,7 @@ import { generateImage } from './comfyui.js';
 import { cleanAnimePrompt } from './text-utils.js';
 import { resolveFacePrompt, getCharacterName, getChatId } from './pipeline/profile.js';
 import { galleryAdd } from './gallery.js';
+import { ensureImgActions } from './render.js';
 
 // v1.21：生成时刻的归属（图库按【角色卡 × 聊天】归档）。入队时抓一次，避免排队期间切聊天串台。
 function _genOwner() {
@@ -55,8 +56,16 @@ async function processImageQueue() {
             var imgEl = jQuery(_od.createElement('img'));
             imgEl.attr('src', result.url).attr('style', 'max-width:' + (settings.imgBlockWidth || '55%') + ';border-radius:12px;margin-top:6px;display:block;');
             task.btn.after(imgEl);
-            imgEl[0].offsetHeight;
-            task.btn.parent()[0].offsetHeight;
+            // 图卡迷你操作栏（🔍 原图 / 📋 提示词 / 🗑️ 删图），用 ownerDocument 创建以兼容 iframe
+            try {
+                var _card = task.btn.closest('.sl_img_block');
+                if (_card && _card.length) {
+                    _card.find('.sl_img_actions').remove();
+                    ensureImgActions(_card);
+                }
+            } catch (eAct) { slLog('图卡操作栏跳过: ' + (eAct.message || eAct)); }
+            if (imgEl[0]) imgEl[0].offsetHeight;
+            if (task.btn.parent()[0]) task.btn.parent()[0].offsetHeight;
             getSTContext().saveMetadataDebounced && getSTContext().saveMetadataDebounced();
             // 重新绑定点击，恢复按钮功能
             task.btn.on('click', async function() {
@@ -108,6 +117,5 @@ export function getQueueLength() {
 
 export function clearQueue() {
     imageQueue = [];
-    queueRunning = false;
     slLog('排队已清空');
 }

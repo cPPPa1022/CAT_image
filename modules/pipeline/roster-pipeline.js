@@ -821,7 +821,7 @@ export async function runRosterPipeline(bodyText, mesId) {
                     { role: 'user', content: _retryNote + '\n禁止输出拒绝、道歉、警告、元评论。' }
                 ]);
                 var _r2 = await auxApiCallRaw(_msgs, null, 16384, 0.25, undefined);
-                output = _r2.content;
+                output = (_fail === 'truncated') ? _mergePartial(output, _r2.content) : _r2.content;
                 _meta = { finish: _r2.finish, truncated: _r2.truncated, reasoningLen: _r2.reasoningLen };
             } else {
                 var _retryContent = userContent
@@ -966,7 +966,6 @@ export async function runRosterPipeline(bodyText, mesId) {
             }
             if (wUps) slLog('造型库回写: ' + wUps + ' 条');
         }
-        saveSettings();
 
         // 3.6 解析 ---STATUSES--- → 回写状态库，并激活本轮 +key
         var stData = parseRosterStatuses(output);
@@ -987,6 +986,7 @@ export async function runRosterPipeline(bodyText, mesId) {
         for (var _ai2 = 0; _ai2 < _allStatusOps.length; _ai2++) {
             if (_allStatusOps[_ai2].op === '+') setStatusActive(_allStatusOps[_ai2].key, true);
         }
+        saveSettings();
 
         // 4. 解析提示词并填充
         var prompts = parseRosterImages(output);

@@ -1,6 +1,6 @@
 // ── SillyImage Lab 图片缓存 ──
 import { slLog } from './log.js';
-import { settings, getSTHeaders, saveSettings } from './settings.js';
+import { settings, getSTHeaders, saveSettings, getSTContext } from './settings.js';
 
 var imageCache = {};
 
@@ -55,15 +55,29 @@ export function cleanOldCache() {
 }
 
 // 上传图片到 ST 本地存储
+// 取当前角色名作为上传子目录名：剔除路径非法字符并去首尾空白；为空则不传 ch_name（向后兼容）
+function _uploadCharDirName() {
+    try {
+        var ctx = getSTContext();
+        var charName = (ctx && ctx.characters && ctx.characters[ctx.characterId] && ctx.characters[ctx.characterId].data && ctx.characters[ctx.characterId].data.name) || '';
+        var safe = String(charName).replace(/[\\/:*?"<>|]/g, '').trim();
+        if (safe === '.' || safe === '..') return '';
+        return safe;
+    } catch (e) { return ''; }
+}
+
 export async function uploadImageToST(dataUrl) {
     var match = dataUrl.match(/^data:image\/(\w+);base64,(.+)$/);
     if (!match) throw new Error('无效的 Data URL');
     var format = match[1], raw = match[2];
     var filename = 'sl_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+    var uploadBody = { image: raw, format: format, filename: filename };
+    var chName = _uploadCharDirName();
+    if (chName) uploadBody.ch_name = chName;
     var response = await fetch('/api/images/upload', {
         method: 'POST',
         headers: Object.assign({ 'Content-Type': 'application/json' }, getSTHeaders()),
-        body: JSON.stringify({ image: raw, format: format, filename: filename })
+        body: JSON.stringify(uploadBody)
     });
     if (!response.ok) { var text = await response.text(); throw new Error(text.slice(0, 200)); }
     var data = await response.json();

@@ -261,13 +261,13 @@ export async function generateImage(workflow, prompt) {
             for (var key in node.inputs) {
                 if (/(text|prompt|positive|clip_l|t5xxl|clip_g|bert|mt5xl)/i.test(key) && !/negative/i.test(key)) {
                     var original = node.inputs[key];
-                    var text = Array.isArray(original) ? original[0] : original;
-                    if (typeof text !== 'string') text = '';
+                    if (Array.isArray(original)) continue; // [nodeId, slot] 为上游节点连线，禁止覆盖
+                    var text = typeof original === 'string' ? original : '';
                     // [Fix] 负面占位符节点（key 不含 negative 但文本是 %negative_prompt% 的双CLIP结构）
                     if (text.indexOf('%negative_prompt%') >= 0) {
                         if (settings.neg && _allowNeg(nodeId)) {
-                            text = text.replace(/%negative_prompt%/g, settings.neg);
-                            node.inputs[key] = Array.isArray(original) && original.length === 2 ? [text, original[1]] : text;
+                            text = text.replace(/%negative_prompt%/g, function () { return settings.neg; });
+                            node.inputs[key] = text;
                             slLog('genWf: 负面占位符已替换 → ' + settings.neg.slice(0, 60));
                         }
                         continue;
@@ -275,22 +275,22 @@ export async function generateImage(workflow, prompt) {
                     // v1.4.2：正向提示词只写进「正向条件节点」，绝不写进负向节点
                     if (!_allowPos(nodeId)) { slLog('genWf: 跳过非正向节点 ' + nodeId + '（避免写进负面）'); continue; }
                     if (text.indexOf('%prompt%') >= 0) {
-                        text = text.replace(/%prompt%/g, prompt);
-                        node.inputs[key] = Array.isArray(original) && original.length === 2 ? [text, original[1]] : text;
+                        text = text.replace(/%prompt%/g, function () { return prompt; });
+                        node.inputs[key] = text;
                         matchCount++;
                         slLog('genWf: 注入prompt %prompt% → ' + prompt.slice(0, 60));
                     }
                 } else if (/negative/i.test(key) && settings.neg && _allowNeg(nodeId)) {
                     // [Fix] 负面提示词接线：key 明确带 negative 的输入（negative_prompt/negative_text 等）
                     var negOriginal = node.inputs[key];
-                    var negText = Array.isArray(negOriginal) ? negOriginal[0] : negOriginal;
-                    if (typeof negText !== 'string') negText = '';
+                    if (Array.isArray(negOriginal)) continue; // [nodeId, slot] 为上游节点连线，禁止覆盖
+                    var negText = typeof negOriginal === 'string' ? negOriginal : '';
                     if (negText.indexOf('%negative_prompt%') >= 0) {
-                        negText = negText.replace(/%negative_prompt%/g, settings.neg);
+                        negText = negText.replace(/%negative_prompt%/g, function () { return settings.neg; });
                     } else {
                         negText = settings.neg;
                     }
-                    node.inputs[key] = Array.isArray(negOriginal) && negOriginal.length === 2 ? [negText, negOriginal[1]] : negText;
+                    node.inputs[key] = negText;
                     slLog('genWf: 负面提示词已注入 → ' + settings.neg.slice(0, 60));
                 }
             }
@@ -300,8 +300,9 @@ export async function generateImage(workflow, prompt) {
             for (var seedKey in node.inputs) {
                 if (/seed|noise_seed/i.test(seedKey)) {
                     var seedOriginal = node.inputs[seedKey];
+                    if (Array.isArray(seedOriginal)) continue; // [nodeId, slot] 为上游节点连线，禁止覆盖
                     var randomSeed = Math.floor(Math.random() * 1000000000000000);
-                    node.inputs[seedKey] = Array.isArray(seedOriginal) && seedOriginal.length === 2 ? [randomSeed, seedOriginal[1]] : randomSeed;
+                    node.inputs[seedKey] = randomSeed;
                 }
             }
         }
@@ -317,9 +318,10 @@ export async function generateImage(workflow, prompt) {
             for (var fbKey in fbNode.inputs) {
                 if (/(text|prompt|positive|clip_l|t5xxl|clip_g|bert|mt5xl)/i.test(fbKey) && !/negative/i.test(fbKey)) {
                     var fbOriginal = fbNode.inputs[fbKey];
-                    var fallbackText = Array.isArray(fbOriginal) ? fbOriginal[0] : fbOriginal;
-                    if (typeof fallbackText === 'string' && fallbackText.indexOf('%negative_prompt%') >= 0) continue;
-                    fbNode.inputs[fbKey] = Array.isArray(fbOriginal) && fbOriginal.length === 2 ? [prompt, fbOriginal[1]] : prompt;
+                    if (Array.isArray(fbOriginal)) continue; // [nodeId, slot] 为上游节点连线，禁止覆盖
+                    var fallbackText = typeof fbOriginal === 'string' ? fbOriginal : '';
+                    if (fallbackText.indexOf('%negative_prompt%') >= 0) continue;
+                    fbNode.inputs[fbKey] = prompt;
                     matchCount++;
                     slLog('genWf: 没找到%prompt%, 覆盖正向节点 ' + fbId + ' → ' + prompt.slice(0, 60));
                     _fbDone = true;

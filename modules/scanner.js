@@ -129,6 +129,7 @@ export function scanAllMsgs() {
 // 导致 await 前捕获的 lastMsg 成为脱离 DOM 的僵尸引用（致命缺陷 1 的子问题）。
 // 修复：await 后通过 mesId 重新查找 DOM，并校验消息文本未被其他会话覆盖。
 export async function runAuxImageScan(messageElement) {
+    var _runSession = scanSession;
     try {
         slLog('auxImageScan 启动');
         if (scanSession) scanSession.phase = 'scanning';
@@ -200,6 +201,7 @@ export async function runAuxImageScan(messageElement) {
         // [AI-Fix] 校验消息文本未被其他扫描会话覆盖（致命缺陷 1 的子问题）
         if (freshContainer.length && freshMsg.data('sl_aux_scanned') && freshMsg.text().slice(0, 50) !== rawText.slice(0, 50)) {
             slLog('消息已被其他会话处理，放弃渲染');
+            if (scanSession) scanSession.phase = 'completed';
             return;
         }
         var key = getMsgKey(chatId, mesId, freshMsg.text());
@@ -226,6 +228,15 @@ export async function runAuxImageScan(messageElement) {
                 errMsg.removeData('sl_aux_scanned');
             }
         } catch (e2) { slErr('清理失败: ' + e2.message); }
+    }
+    finally {
+        // [Fix] 兜底复位：无论中途早退、异常还是竞态取消，都不能把扫描会话永久卡在 'scanning'
+        if (scanSession && scanSession.phase === 'scanning' && (!_runSession || scanSession === _runSession)) {
+            scanSession.phase = 'completed';
+        }
+        if (_runSession && _runSession !== scanSession && _runSession.phase === 'scanning') {
+            _runSession.phase = 'completed';
+        }
     }
 }
 
@@ -510,7 +521,6 @@ export function getScannerStatus() {
 }
 
 // ══════════════════════════════
-
 
 
 
